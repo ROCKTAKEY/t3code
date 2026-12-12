@@ -343,7 +343,7 @@ describe("CodexAdapterV2 process spawning", () => {
             settings: {
               ...DEFAULT_CODEX_SETTINGS,
               shareAppServer,
-              launchArgs: " --strict-config -c model_reasoning_summary=detailed ",
+              launchArgs: " -c model_reasoning_summary=detailed ",
             },
             environment,
           })
@@ -358,12 +358,12 @@ describe("CodexAdapterV2 process spawning", () => {
 
       const appServerArgs = ["app-server", "-c", "thread_unload_delay_secs=0"];
       assert.deepEqual(spawnedArgs, [
-        [...appServerArgs, "--strict-config", "-c", "model_reasoning_summary=detailed"],
+        [...appServerArgs, "-c", "model_reasoning_summary=detailed"],
         [...appServerArgs, "--enable", "env-feature"],
-        [...appServerArgs, "--strict-config", "-c", "model_reasoning_summary=detailed"],
+        [...appServerArgs, "-c", "model_reasoning_summary=detailed"],
       ]);
       assert.deepEqual(spawnedCwds, [undefined, undefined, "/workspace/dedicated"]);
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(Path.layer)),
+    }).pipe(Effect.provide(Path.layer)),
   );
 });
 

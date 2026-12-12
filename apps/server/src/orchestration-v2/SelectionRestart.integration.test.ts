@@ -952,6 +952,7 @@ it.live("restarts a dedicated provider through the existing workspace detach lif
       const firstCwd = yield* checkpointWorkspace("dedicated-workspace-first");
       const secondCwd = yield* checkpointWorkspace("dedicated-workspace-second");
       const threadId = ThreadId.make("dedicated-workspace");
+      const selection = { ...initialSelection, model: "complete" };
       const closed = yield* Deferred.make<void>();
       const state = yield* Ref.make<RestartAdapterState>({
         activeTurn: null,
@@ -973,7 +974,7 @@ it.live("restarts a dedicated provider through the existing workspace detach lif
           threadId,
           projectId: ProjectId.make("dedicated-workspace-project"),
           title: "Dedicated workspace",
-          modelSelection: seedSelection,
+          modelSelection: selection,
           runtimeMode: "full-access",
           interactionMode: "default",
           branch: null,
@@ -1005,7 +1006,7 @@ it.live("restarts a dedicated provider through the existing workspace detach lif
               messageId: MessageId.make(`dedicated-workspace-message-${ordinal}`),
               text: "Continue",
               attachments: [],
-              modelSelection: seedSelection,
+              modelSelection: selection,
               dispatchMode: { type: "start_immediately" },
             });
             yield* Fiber.join(completed);
