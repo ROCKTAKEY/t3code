@@ -1222,26 +1222,29 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
     });
   }
 
-  const cwd = codexSettings.shareAppServer
-      ? process.cwd()
-      : yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
-          prefix: "t3-codex-probe-",
-        });
   const probeTimeoutMs = resolveProviderProbeTimeoutMs(
     "codex",
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolvedEnvironment,
   );
-  const probeResult = yield* probe({
-    probeTimeoutMs,
-    binaryPath: codexSettings.binaryPath,
-    homePath: codexSettings.homePath,
-    launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
-    cwd,
-    environment: resolvedEnvironment,
-    ...(managedAuth ? { skipNativeUsage: true } : {}),
-    // The provider's scope, not the probe's: it outlives this check and closes on shutdown.
-    startupWorkScope: yield* Scope.Scope,
+  const startupWorkScope = yield* Scope.Scope;
+  const probeResult = yield* Effect.gen(function* () {
+    const cwd = codexSettings.shareAppServer
+      ? process.cwd()
+      : yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
+          prefix: "t3-codex-probe-",
+        });
+    return yield* probe({
+      probeTimeoutMs,
+      binaryPath: codexSettings.binaryPath,
+      homePath: codexSettings.homePath,
+      launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
+      cwd,
+      environment: resolvedEnvironment,
+      ...(managedAuth ? { skipNativeUsage: true } : {}),
+      // The provider's scope, not the probe's: it outlives this check and closes on shutdown.
+      startupWorkScope,
+    });
   }).pipe(
     // Process teardown can outlast the work budget without discarding a completed snapshot.
     Effect.timeoutOption(Duration.millis(probeTimeoutMs)),

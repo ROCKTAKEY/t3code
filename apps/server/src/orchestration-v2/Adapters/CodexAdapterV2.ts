@@ -2270,7 +2270,7 @@ export const layerAppServerClientFactory: Layer.Layer<
         const args = yield* resolveCodexAppServerArgs({
           binaryPath,
           launchArgs: resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
-          cwd: yield* HostProcess.WorkingDirectory,
+          cwd: cwd ?? (yield* HostProcess.WorkingDirectory),
           environment,
         }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
         const { command, unit } = yield* makeCodexAppServerSpawnCommand({

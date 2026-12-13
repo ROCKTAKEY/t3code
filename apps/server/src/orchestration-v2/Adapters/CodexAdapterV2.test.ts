@@ -310,7 +310,7 @@ describe("CodexAdapterV2 process spawning", () => {
       const spawnedArgs: Array<ChildProcess.StandardCommand["args"]> = [];
       const spawnedCwds: Array<string | undefined> = [];
       const spawner = ChildProcessSpawner.make((command) => {
-        if (ChildProcess.isStandardCommand(command)) {
+        if (ChildProcess.isStandardCommand(command) && command.args[0] === "app-server") {
           spawnedArgs.push(command.args);
           spawnedCwds.push(command.options.cwd);
         }
@@ -320,9 +320,7 @@ describe("CodexAdapterV2 process spawning", () => {
       });
       const factory = yield* CodexAdapterV2.CodexAppServerClientFactory.pipe(
         Effect.provide(
-          CodexAdapterV2.layerAppServerClientFactory.pipe(
-            Layer.provide(Layer.mock(PortScanner.PortDiscovery)({ trackAgent: () => () => {} })),
-          ),
+          CodexAdapterV2.layerAppServerClientFactory.pipe(Layer.provide(PortScanner.layerTest)),
         ),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(
@@ -363,7 +361,7 @@ describe("CodexAdapterV2 process spawning", () => {
 
       assert.deepEqual(spawnedArgs, [
         ["app-server", "--strict-config", "-c", "model_reasoning_summary=detailed"],
-        ["app-server", "--enable", "env-feature"],
+        ["app-server", "-c", "thread_unload_delay_secs=0", "--enable", "env-feature"],
         ["app-server", "--strict-config", "-c", "model_reasoning_summary=detailed"],
       ]);
       assert.deepEqual(spawnedCwds, [undefined, undefined, "/workspace/dedicated"]);
@@ -1260,17 +1258,7 @@ describe("CodexAdapterV2 session initialize", () => {
         );
         assert.deepEqual(session.session.capabilities, session.capabilities);
       }
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("keeps the saved sharing policy and launch mode when settings change", () =>
@@ -1297,17 +1285,7 @@ describe("CodexAdapterV2 session initialize", () => {
         );
         assert.equal(resumed.launchSettings?.shareAppServer, shareAppServer);
       }
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("keeps an allocated shared session shared before its first successful open", () =>
@@ -1327,17 +1305,7 @@ describe("CodexAdapterV2 session initialize", () => {
         session.session.capabilities.sessions.supportsMultipleProviderThreadsPerSession,
       );
       assert.isTrue(session.launchSettings?.shareAppServer);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
-        ),
-      ),
-    ),
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("sends one initialize when two threads start on a fresh session at once", () =>
@@ -1455,6 +1423,8 @@ describe("CodexAdapterV2 session initialize", () => {
                 Effect.andThen(Effect.never),
               )
             : Effect.void,
+        DEFAULT_CODEX_SETTINGS,
+        {},
         () => Effect.die("initialize never answers"),
       ).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
       yield* Deferred.await(initializeAwaitingResponse);

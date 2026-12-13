@@ -41,4 +41,3 @@ the new directory. Turn sharing back on to share servers for new threads.
 
 With an external **Server URL**, this setting separates T3's session handling;
 the external server's process remains managed by its owner.
-
