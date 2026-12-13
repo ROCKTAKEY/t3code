@@ -1231,38 +1231,34 @@ export const checkCodexProviderStatus = Effect.fn("checkCodexProviderStatus")(fu
   const probeResult = yield* Effect.gen(function* () {
     const cwd = codexSettings.shareAppServer
       ? process.cwd()
-      : yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
-          prefix: "t3-codex-probe-",
-        });
-    return yield* probe({
-      probeTimeoutMs,
+      : yield* (yield* FileSystem.FileSystem)
+          .makeTempDirectoryScoped({
+            prefix: "t3-codex-probe-",
+          })
+          .pipe(Effect.mapError((error) => ({ error, version: null })));
+    const launch = {
       binaryPath: codexSettings.binaryPath,
       homePath: codexSettings.homePath,
-      launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
       cwd,
       environment: resolvedEnvironment,
+    };
+    const result = yield* probe({
+      ...launch,
+      probeTimeoutMs,
+      launchArgs: resolveCodexLaunchArgs(codexSettings.launchArgs, resolvedEnvironment),
       ...(managedAuth ? { skipNativeUsage: true } : {}),
-      // The provider's scope, not the probe's: it outlives this check and closes on shutdown.
       startupWorkScope,
-    });
-  }).pipe(
-    // Process teardown can outlast the work budget without discarding a completed snapshot.
-    Effect.timeoutOption(Duration.millis(probeTimeoutMs)),
-    Effect.scoped,
-    Effect.result,
-  );
+    }).pipe(Effect.timeoutOption(Duration.millis(probeTimeoutMs)), Effect.scoped, Effect.result);
+    if (Result.isSuccess(result)) return result.success;
+    // The fallback must run before the dedicated probe directory is released.
+    const error = result.failure;
+    const version = isCodexAppServerSpawnError(error) ? null : yield* probeCodexCliVersion(launch);
+    return yield* Effect.fail({ error, version });
+  }).pipe(Effect.scoped, Effect.result);
 
   if (Result.isFailure(probeResult)) {
-    const error = probeResult.failure;
+    const { error, version } = probeResult.failure;
     const installed = !isCodexAppServerSpawnError(error);
-    const version = installed
-      ? yield* probeCodexCliVersion({
-          binaryPath: codexSettings.binaryPath,
-          homePath: codexSettings.homePath,
-          cwd: process.cwd(),
-          environment: resolvedEnvironment,
-        })
-      : null;
     return buildServerProvider({
       presentation: CODEX_PRESENTATION,
       enabled: codexSettings.enabled,
