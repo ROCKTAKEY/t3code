@@ -1,6 +1,7 @@
 import * as Path from "effect/Path";
 import * as Option from "effect/Option";
 import * as NodeURL from "node:url";
+import * as OpenCode2SessionServers from "./OpenCode2SessionServers.ts";
 
 import {
   AbsolutePath,
@@ -878,8 +879,18 @@ const stepTokenUsage = (step: Tokens, maxTokens: number | undefined, updatedAt: 
   updatedAt: DateTime.formatIso(updatedAt),
 });
 
-export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: ProviderInstanceId) {
-  const server = yield* OpenCode2Server.OpenCode2Server;
+export const make = Effect.fn("OpenCode2Adapter.make")(function* (
+  instanceId: ProviderInstanceId,
+  shareServer = true,
+) {
+  const servers = yield* OpenCode2SessionServers.OpenCode2SessionServers;
+  const capabilitiesFor = (shared: boolean) => ({
+    ...OpenCode2ProviderCapabilities,
+    sessions: {
+      ...OpenCode2ProviderCapabilities.sessions,
+      supportsMultipleProviderThreadsPerSession: shared,
+    },
+  });
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const host = yield* ProviderHost.ProviderHost;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
@@ -894,7 +905,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const userMcpPrefixFor = (threadId: string) =>
     userMcpServerPrefix(threadId).pipe(Effect.provideService(Digest.Digest, crypto));
 
-  const borrow = Effect.gen(function* () {
+  /**
+   * Holding a borrow prevents idle shutdown during long tool calls. Reconnecting
+   * borrows from the same owner, which restarts a process that died.
+   */
+  const borrow = Effect.fn("OpenCode2Adapter.borrow")(function* (
+    server: OpenCode2Server.OpenCode2Server["Service"],
+  ) {
     const lent = yield* Deferred.make<
       OpenCode2Server.OpenCode2Connection,
       OpenCodeRuntime.OpenCodeRuntimeError
@@ -913,6 +930,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
   const openSession = Effect.fn("OpenCode2Adapter.openSession")(function* (
     input: Parameters<ProviderAdapter.ProviderAdapterV2["Service"]["openSession"]>[0],
     initial: {
+      readonly server: OpenCode2Server.OpenCode2Server["Service"];
+      readonly shared: boolean;
       readonly connection: OpenCode2Server.OpenCode2Connection;
       readonly scope: Scope.Closeable;
     },
@@ -949,7 +968,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       cwd: input.runtimePolicy.cwd ?? host.paths.cwd,
       model: input.modelSelection.model,
       capabilities: {
-        ...OpenCode2ProviderCapabilities,
+        ...capabilitiesFor(initial.shared),
         turns: {
           ...OpenCode2ProviderCapabilities.turns,
           supportsNativeGoals: supportsNativeGoals(),
@@ -4111,7 +4130,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       // Release the borrow on every failure, including reconnect interruption, so spawned servers can idle-stop.
       const scope = yield* Scope.make();
       const { next, stream } = yield* Effect.gen(function* () {
-        const next = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));
+        const next = yield* borrow(initial.server).pipe(Effect.provideService(Scope.Scope, scope));
         const events = next.events.pipe(Effect.provideService(Scope.Scope, scope));
         return { next, stream: yield* whileAlive(next.processExit, events) };
       }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
@@ -6054,7 +6073,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     driver,
     getCapabilities: Effect.fn("OpencodeAdapter.getCapabilities")(function () {
       return Effect.succeed({
-        ...OpenCode2ProviderCapabilities,
+        ...capabilitiesFor(shareServer),
         turns: {
           ...OpenCode2ProviderCapabilities.turns,
           ...(nativeGoalSupport === undefined ? {} : { supportsNativeGoals: nativeGoalSupport }),
@@ -6068,10 +6087,20 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     // spawned server is not idle-stopped under a long tool call.
     openSession: Effect.fn("OpenCode2Adapter.borrowAndOpenSession")(
       function* (input) {
+        // Persisted bindings own their mode, including a shared ID whose first open failed.
+        const shared =
+          input.resumeFromSession?.capabilities.sessions
+            .supportsMultipleProviderThreadsPerSession ??
+          (input.providerSessionId ===
+            idAllocator.derive.providerSession({ providerInstanceId: instanceId }) ||
+            shareServer);
+        const server = yield* servers.get(
+          shared ? { _tag: "Shared" } : { _tag: "Dedicated", cwd: input.runtimePolicy.cwd },
+        );
         const scope = yield* Scope.make();
         yield* Effect.addFinalizer((exit) => Scope.close(scope, exit));
-        const connection = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));
-        return yield* openSession(input, { connection, scope });
+        const connection = yield* borrow(server).pipe(Effect.provideService(Scope.Scope, scope));
+        return yield* openSession(input, { connection, scope, server, shared });
       },
       (effect, input) =>
         effect.pipe(

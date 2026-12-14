@@ -1,5 +1,8 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
-// One OpenCode 2 process serves all directories; share it across instance threads.
+/**
+ * Server owners keep processes alive while borrowed. Dedicated owners belong to
+ * a conversation's scope so closing it cannot stop another conversation.
+ */
 import type { OpenCodeClient } from "@opencode/client/effect";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";

@@ -590,6 +590,25 @@ it.layer(
   Layer.mergeAll(layerTestNodeServices, ServerSettingsModule.layerTest(), layerTestHttpClient),
 )("ProviderRegistry", (it) => {
   describe("checkCodexProviderStatus", () => {
+    it.effect("runs dedicated Codex probes in an empty temporary directory", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        let probeCwd = "";
+        const status = yield* checkCodexProviderStatus(
+          { ...defaultCodexSettings, shareAppServer: false },
+          (input) =>
+            Effect.gen(function* () {
+              probeCwd = input.cwd;
+              assert.notEqual(probeCwd, process.cwd());
+              assert.deepEqual(yield* fs.readDirectory(probeCwd).pipe(Effect.orDie), []);
+              return makeCodexProbeSnapshot();
+            }),
+        );
+        assert.equal(status.status, "ready");
+        assert.isFalse(yield* fs.exists(probeCwd));
+      }),
+    );
+
     it.effect("uses the app-server account and model list for provider status", () =>
       Effect.gen(function* () {
         const status = yield* checkCodexProviderStatus(defaultCodexSettings, () =>
@@ -725,6 +744,32 @@ it.layer(
           driver: ProviderDriverKind.make("codex"),
         });
         assert.strictEqual(classified.compatibilityAdvisory?.status, "broken");
+      }),
+    );
+
+    it.effect("keeps the fallback version check in the dedicated probe directory", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const fs = yield* FileSystem.FileSystem;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-codex-home-" });
+        const { binaryPath } = yield* writeFakeCodexCli(
+          [
+            'if [ "$1" = "--version" ]; then',
+            '  pwd > "$CODEX_HOME/version-cwd"',
+            "  echo 0.1.4161006; exit 0",
+            "fi",
+            'pwd > "$CODEX_HOME/probe-cwd"',
+            OBSOLETE_CODEX_APP_SERVER,
+          ].join("\n"),
+        );
+        const settings = decodeCodexSettings({ binaryPath, homePath: home, shareAppServer: false });
+        const status = yield* checkCodexProviderStatus(settings);
+        assert.strictEqual(status.version, "0.1.4161006");
+        const probe = (yield* fs.readFileString(home + "/probe-cwd")).trim();
+        const fallback = (yield* fs.readFileString(home + "/version-cwd")).trim();
+        assert.notEqual(probe, process.cwd());
+        assert.equal(fallback, probe);
+        assert.isFalse(yield* fs.exists(probe));
       }),
     );
 
