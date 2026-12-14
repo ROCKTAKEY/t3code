@@ -1230,6 +1230,7 @@ export const WorktreeKeepWhen = Schema.Literals([
   "any-local-files",
   "uncommitted-changes",
   "tracked-changes",
+  "force",
 ]);
 export type WorktreeKeepWhen = typeof WorktreeKeepWhen.Type;
 

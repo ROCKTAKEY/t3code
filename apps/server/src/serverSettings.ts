@@ -176,6 +176,61 @@ const normalizeServerSettings = (
 export interface SettingsClient {
   readonly secretReferences: boolean;
   readonly httpUsageLimitSources?: boolean;
+  readonly worktreeKeepWhenForce?: boolean;
+}
+
+// Legacy clients reject "force" on read and may echo its placeholder when editing other fields.
+// On write, compare against the saved value under the settings lock.
+function legacyWorktreeSettings(settings: ServerSettings, saved?: ServerSettings): ServerSettings {
+  type Cleanup = ServerSettings["worktreeCleanup"];
+  type KeepWhen = ServerSettings["storageCleanup"]["worktreeKeepWhen"];
+  const keepWhen = (value: KeepWhen, previous?: KeepWhen): KeepWhen => {
+    if (!saved) return value === "force" ? "uncommitted-changes" : value;
+    return previous === "force" && value === "uncommitted-changes" ? "force" : value;
+  };
+  const custom = (cleanup: NonNullable<Cleanup>, previous?: Cleanup) => {
+    if (cleanup.mode !== "custom") return cleanup;
+    const worktreeKeepWhen = keepWhen(
+      cleanup.rules.worktreeKeepWhen,
+      previous?.mode === "custom" ? previous.rules.worktreeKeepWhen : undefined,
+    );
+    return worktreeKeepWhen === cleanup.rules.worktreeKeepWhen
+      ? cleanup
+      : { ...cleanup, rules: { ...cleanup.rules, worktreeKeepWhen } };
+  };
+  const projectSettingsOverrides = { ...settings.projectSettingsOverrides };
+  for (const [id, entry] of Object.entries(settings.projectSettingsOverrides)) {
+    if (!entry.worktreeCleanup) continue;
+    const key = ProjectId.make(id);
+    const worktreeCleanup = custom(
+      entry.worktreeCleanup,
+      saved?.projectSettingsOverrides[key]?.worktreeCleanup,
+    );
+    if (worktreeCleanup !== entry.worktreeCleanup)
+      projectSettingsOverrides[key] = { ...entry, worktreeCleanup };
+  }
+  return {
+    ...settings,
+    storageCleanup: {
+      ...settings.storageCleanup,
+      worktreeKeepWhen: keepWhen(
+        settings.storageCleanup.worktreeKeepWhen,
+        saved?.storageCleanup.worktreeKeepWhen,
+      ),
+    },
+    worktreeCleanup:
+      settings.worktreeCleanup && custom(settings.worktreeCleanup, saved?.worktreeCleanup),
+    projectSettingsOverrides,
+  };
+}
+
+function applySettingsPatch(
+  current: ServerSettings,
+  patch: ServerSettingsPatch,
+  client?: SettingsClient,
+) {
+  const next = applyServerSettingsPatch(current, patch);
+  return client && !client.worktreeKeepWhenForce ? legacyWorktreeSettings(next, current) : next;
 }
 
 export function redactServerSettingsForClient(
@@ -194,7 +249,7 @@ export function redactServerSettingsForClient(
         isSecretReference(value) ? SECRET_REDACTED : value,
       );
   return redactMcpServerSecrets({
-    ...shaped,
+    ...(client.worktreeKeepWhenForce ? shaped : legacyWorktreeSettings(shaped)),
     observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
@@ -371,11 +426,13 @@ export class ServerSettingsService extends Context.Service<
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
+      client?: SettingsClient,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
       mutation: ProviderInstanceMutation,
       patch?: ServerSettingsPatch,
+      client?: SettingsClient,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     /** One MCP server in a project's overrides, set on the latest settings so no other change is lost. */
@@ -438,15 +495,15 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    updateSettings: (patch) =>
+    updateSettings: (patch, client) =>
       updateTestSettings((currentSettings) =>
-        Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        Effect.succeed(applySettingsPatch(currentSettings, patch, client)),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
+    updateProviderInstance: (mutation, patch = {}, client) =>
       updateTestSettings((currentSettings) =>
         Effect.gen(function* () {
           yield* ensureProviderInstanceMutationAllowed(currentSettings, mutation, "test settings");
-          const patched = applyServerSettingsPatch(currentSettings, patch);
+          const patched = applySettingsPatch(currentSettings, patch, client);
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),
@@ -1747,18 +1804,18 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    updateSettings: (patch) =>
+    updateSettings: (patch, client) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-          Effect.as(applyServerSettingsPatch(current, patch)),
+          Effect.as(applySettingsPatch(current, patch, client)),
         ),
       ),
-    updateProviderInstance: (mutation, patch = {}) =>
+    updateProviderInstance: (mutation, patch = {}, client) =>
       updateAndPersistSettings(patch, (current) =>
         Effect.gen(function* () {
           yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
           yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-          const patched = applyServerSettingsPatch(current, patch);
+          const patched = applySettingsPatch(current, patch, client);
           return applyProviderInstanceMutation(patched, mutation);
         }),
       ),

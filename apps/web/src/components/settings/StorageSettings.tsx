@@ -306,6 +306,7 @@ const KEEP_WHEN_LABELS = {
   "any-local-files": msg("Any local files"),
   "uncommitted-changes": msg("Uncommitted changes"),
   "tracked-changes": msg("Edited tracked files"),
+  force: msg("Force delete"),
 } as const;
 
 function lastRunSummary(
@@ -747,7 +748,7 @@ export function WorktreeCleanupSection() {
               title={gt`Delete worktrees with deleted threads`}
               status={ruleStatus("worktreeOnDelete")}
               managedPaths={lockablePath("worktreeOnDelete")}
-              description={gt`Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.`}
+              description={gt`Remove unused worktrees when active or archived threads are deleted.`}
               serverScoped={!isProjectScope}
               control={
                 <Switch
@@ -845,11 +846,13 @@ export function WorktreeCleanupSection() {
                   status={ruleStatus("worktreeKeepWhen")}
                   managedPaths={lockablePath("worktreeKeepWhen")}
                   description={
-                    settings.worktreeKeepWhen === "any-local-files"
-                      ? gt`Includes ignored files, except node_modules.`
-                      : settings.worktreeKeepWhen === "tracked-changes"
-                        ? gt`Deletes untracked and ignored files, including .env.`
-                        : gt`Keeps edits and untracked files. Deletes ignored files, including .env.`
+                    settings.worktreeKeepWhen === "force"
+                      ? gt`Any enabled rule can trigger permanent deletion, even before the settled period ends. Discards uncommitted changes, untracked and ignored files, and nested Git repositories.`
+                      : settings.worktreeKeepWhen === "any-local-files"
+                        ? gt`Includes ignored files, except node_modules.`
+                        : settings.worktreeKeepWhen === "tracked-changes"
+                          ? gt`Deletes untracked and ignored files, including .env.`
+                          : gt`Keeps edits and untracked files. Deletes ignored files, including .env.`
                   }
                   serverScoped={!isProjectScope}
                   control={
@@ -859,7 +862,8 @@ export function WorktreeCleanupSection() {
                         if (
                           next === "any-local-files" ||
                           next === "uncommitted-changes" ||
-                          next === "tracked-changes"
+                          next === "tracked-changes" ||
+                          next === "force"
                         )
                           updateWorktree({ worktreeKeepWhen: next });
                       }}
@@ -880,6 +884,9 @@ export function WorktreeCleanupSection() {
                         </SelectItem>
                         <SelectItem value="tracked-changes">
                           <T>Edited tracked files</T>
+                        </SelectItem>
+                        <SelectItem value="force">
+                          <T>Force delete</T>
                         </SelectItem>
                       </SelectPopup>
                     </Select>

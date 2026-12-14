@@ -112,6 +112,53 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("keeps force across legacy settings reads and edits at every cleanup scope", () =>
+    Effect.gen(function* () {
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const id = ProjectId.make("custom");
+      const legacy = { secretReferences: true };
+      const modern = { ...legacy, worktreeKeepWhenForce: true };
+      const custom = {
+        mode: "custom",
+        rules: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeKeepWhen: "force" },
+      } as const;
+      const saved = yield* service.updateSettings(
+        {
+          storageCleanup: { worktreeKeepWhen: "force" },
+          worktreeCleanup: custom,
+          projectSettingsOverrides: { [id]: { worktreeCleanup: custom } },
+        },
+        modern,
+      );
+      const values = (settings: ServerSettings) => [
+        settings.storageCleanup.worktreeKeepWhen,
+        ...[settings.worktreeCleanup, settings.projectSettingsOverrides[id]?.worktreeCleanup].map(
+          (cleanup) => cleanup?.mode === "custom" && cleanup.rules.worktreeKeepWhen,
+        ),
+      ];
+      const view = ServerSettingsModule.redactServerSettingsForClient(saved, legacy);
+      assert.deepEqual(values(view), Array(3).fill("uncommitted-changes"));
+      const edited = yield* service.updateSettings(
+        {
+          storageCleanup: { ...view.storageCleanup, logsAfterDays: 7 },
+          worktreeCleanup: view.worktreeCleanup,
+          projectSettingsOverrides: view.projectSettingsOverrides,
+        },
+        legacy,
+      );
+      assert.equal(edited.storageCleanup.logsAfterDays, 7);
+      assert.deepEqual(values(ServerSettingsModule.redactServerSettingsForClient(edited, modern)), [
+        "force",
+        "force",
+        "force",
+      ]);
+      const reset = yield* service.updateSettings(
+        { storageCleanup: { worktreeKeepWhen: "uncommitted-changes" } },
+        modern,
+      );
+      assert.equal(reset.storageCleanup.worktreeKeepWhen, "uncommitted-changes");
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {

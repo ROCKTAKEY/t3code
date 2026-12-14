@@ -280,7 +280,7 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "project-defaults",
     searchTerms: [
       msg(
-        "any local files uncommitted changes edited tracked files ignored env build output cleanup",
+        "any local files uncommitted changes edited tracked files ignored env build output cleanup force delete nested repositories",
       ),
     ],
   },

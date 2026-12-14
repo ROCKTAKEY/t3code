@@ -2410,6 +2410,44 @@ describe("orphan worktree reports", () => {
 });
 
 describe("storage cleanup reports and local file policies", () => {
+  it.effect.each(["default", "early", "locked", "due"] as const)(
+    "protects local files unless force deletion is enabled and due (%s)",
+    (scenario) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        const { worktree, fs, command } = fixture;
+        fixture.setSettings({
+          storageCleanup: {
+            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            worktreeSettledAfterDays: 8,
+            ...(scenario === "default" ? {} : { worktreeKeepWhen: "force" as const }),
+          },
+        });
+        fixture.setThreads([
+          shell({
+            branch: "feature",
+            worktreePath: worktree,
+            settledOverride: "settled",
+            settledAt: at(-8 * DAY_MS + (scenario === "early" ? 1 : 0)),
+            updatedAt: at(-10 * DAY_MS),
+          }),
+        ]);
+        yield* fs.writeFileString(`${worktree}/tracked.txt`, "edited");
+        yield* fs.writeFileString(`${worktree}/notes.txt`, "untracked");
+        yield* fs.writeFileString(`${worktree}/.env`, "ignored");
+        const nested = `${worktree}/.guix-shell/home/repo`;
+        expect((yield* command(worktree, ["init", nested])).exitCode).toBe(0);
+        if (scenario === "locked") yield* command(worktree, ["worktree", "lock", worktree]);
+        const report = yield* fixture.service.runNow;
+        expect(report.entries[0]?.outcome).toBe(
+          scenario === "due" ? "removed" : scenario === "locked" ? "failed" : "kept",
+        );
+        expect(yield* fs.exists(worktree)).toBe(scenario !== "due");
+        expect(yield* fs.exists(`${nested}/.git`)).toBe(scenario !== "due");
+      }).pipe(Effect.provide(cleanupTestLayer), Effect.scoped),
+  );
+
   it.effect("automatically removes an eligible archived thread checkout", () =>
     runCleanupTest(
       Effect.gen(function* () {
@@ -2558,6 +2596,7 @@ describe("storage cleanup reports and local file policies", () => {
       runCleanupTest(
         Effect.gen(function* () {
           const fixture = yield* pausedMeasurementFixture();
+          fixture.setPolicy("force");
           let worktree = fixture.worktree;
           if (spelling === "symlinked parent") {
             const linkedParent = `${yield* fixture.fs.makeTempDirectoryScoped({ prefix: "cleanup-link-" })}/worktrees`;
