@@ -98,6 +98,7 @@ const layerBackgroundPolicyAlwaysRun = Layer.succeed(
 );
 
 const makeCodexConfig = (overrides: Partial<CodexSettings>): CodexSettings => ({
+  shareAppServer: true,
   enabled: false,
   binaryPath: "codex",
   homePath: "",

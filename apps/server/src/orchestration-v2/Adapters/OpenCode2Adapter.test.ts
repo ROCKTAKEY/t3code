@@ -473,7 +473,8 @@ const openHarness = Effect.fn("openHarness")(function* (
   const adapter = yield* openCode2ReplayAdapter(entries, opts);
   return yield* AdapterHarness.open(adapter, {
     threadId,
-    providerSessionId,
+    providerSessionId: opts?.providerSessionId ?? providerSessionId,
+    ...(opts?.resumeFromSession ? { resumeFromSession: opts.resumeFromSession } : {}),
     modelSelection: bigPickle,
     runtimePolicy: policy(),
   });
@@ -730,6 +731,51 @@ const setMcpSession = (
   });
 
 it.layer(testLayer)("OpenCode2 adapter", (it) => {
+  it.effect("preserves an allocated shared session whose first open failed", () =>
+    Effect.gen(function* () {
+      const ids = yield* IdAllocator.IdAllocatorV2;
+      const runtime = yield* openHarness(opening, {
+        shareServer: false,
+        providerSessionId: ids.derive.providerSession({ providerInstanceId: instanceId }),
+      });
+      assert.isTrue(
+        runtime.session.providerSession.capabilities.sessions
+          .supportsMultipleProviderThreadsPerSession,
+      );
+    }).pipe(Effect.scoped, Effect.provide(IdAllocator.layer)),
+  );
+
+  it.effect("keeps each session's sharing mode across settings changes", () =>
+    Effect.gen(function* () {
+      for (const shared of [true, false]) {
+        const modes: NonNullable<Parameters<typeof openHarness>[1]>["selectedModes"] = [];
+        const original = yield* openHarness(opening, {
+          shareServer: shared,
+          selectedModes: modes,
+        });
+        assert.strictEqual(
+          original.session.providerSession.capabilities.sessions
+            .supportsMultipleProviderThreadsPerSession,
+          shared,
+        );
+        const resumed = yield* openHarness(opening, {
+          shareServer: !shared,
+          resumeFromSession: original.session.providerSession,
+          selectedModes: modes,
+        });
+        assert.strictEqual(
+          resumed.session.providerSession.capabilities.sessions
+            .supportsMultipleProviderThreadsPerSession,
+          shared,
+        );
+        assert.deepEqual(modes, [
+          shared ? { _tag: "Shared" } : { _tag: "Dedicated", cwd: WORK },
+          shared ? { _tag: "Shared" } : { _tag: "Dedicated", cwd: WORK },
+        ]);
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("switches model and variant when changed", () =>
     Effect.gen(function* () {
       const { thread } = yield* openResumed([

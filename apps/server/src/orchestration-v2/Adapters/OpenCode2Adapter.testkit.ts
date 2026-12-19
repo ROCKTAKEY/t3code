@@ -1,9 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as OpenCode2SessionServers from "@t3tools/provider-opencode/server/v2/OpenCode2SessionServers";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ProviderInstanceId,
+  ProviderSessionId,
   ProviderReplayEntry,
   type ProviderReplayTranscript,
+  type OrchestrationV2ProviderSession,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -291,6 +294,10 @@ export const replayServer = (
 const makeReplayAdapter = (
   transcript: ProviderReplayTranscript,
   options?: {
+    readonly shareServer?: boolean;
+    readonly selectedModes?: Array<
+      Parameters<OpenCode2SessionServers.OpenCode2SessionServers["Service"]["get"]>[0]
+    >;
     readonly external?: boolean;
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;
@@ -301,8 +308,17 @@ const makeReplayAdapter = (
 ) =>
   Effect.gen(function* () {
     const server = yield* replayServer(transcript, options);
-    return yield* OpenCode2Adapter.make(ProviderInstanceId.make("opencode")).pipe(
-      Effect.provideService(OpenCode2Server.OpenCode2Server, server),
+    return yield* OpenCode2Adapter.make(
+      ProviderInstanceId.make("opencode"),
+      options?.shareServer ?? true,
+    ).pipe(
+      Effect.provideService(OpenCode2SessionServers.OpenCode2SessionServers, {
+        get: (mode) =>
+          Effect.sync(() => {
+            options?.selectedModes?.push(mode);
+            return server;
+          }),
+      }),
     );
   });
 
@@ -348,6 +364,12 @@ function layerRegistry(
 export const openCode2ReplayAdapter = (
   entries: ReadonlyArray<ProviderReplayEntry>,
   options?: {
+    readonly shareServer?: boolean;
+    readonly resumeFromSession?: OrchestrationV2ProviderSession;
+    readonly providerSessionId?: ProviderSessionId;
+    readonly selectedModes?: Array<
+      Parameters<OpenCode2SessionServers.OpenCode2SessionServers["Service"]["get"]>[0]
+    >;
     readonly external?: boolean;
     readonly processExit?: Effect.Effect<void>;
     readonly beforeResponse?: (path: string) => Effect.Effect<void>;

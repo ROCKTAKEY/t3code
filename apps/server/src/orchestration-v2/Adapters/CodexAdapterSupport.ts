@@ -18,7 +18,7 @@ import type * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import type * as Path from "effect/Path";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as Scope from "effect/Scope";
 
@@ -131,6 +131,14 @@ export const CodexProviderCapabilities = {
   },
 } satisfies OrchestrationV2ProviderCapabilities;
 
+export const codexCapabilitiesFor = (shared: boolean) => ({
+  ...CodexProviderCapabilities,
+  sessions: {
+    ...CodexProviderCapabilities.sessions,
+    supportsMultipleProviderThreadsPerSession: shared,
+  },
+});
+
 export interface CodexAppServerClientOpenInput {
   readonly instanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
@@ -162,6 +170,7 @@ export type CodexAdapterDriverEnv =
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | Path.Path
+  | Path.Path
   | PortScanner.PortDiscovery
   | ServerSettings.ServerSettingsService
   | ServerConfig;
@@ -170,11 +179,13 @@ export const layerAppServerClientFactory: Layer.Layer<
   CodexAppServerClientFactory,
   never,
   | ChildProcessSpawner.ChildProcessSpawner
+  | Path.Path
   | PortScanner.PortDiscovery
   | ProviderEventLoggers.ProviderEventLoggers
 > = Layer.effect(
   CodexAppServerClientFactory,
   Effect.gen(function* () {
+    const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const eventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
     const agentScope = yield* AgentScope;
@@ -193,6 +204,7 @@ export const layerAppServerClientFactory: Layer.Layer<
             }),
         });
         return yield* openCodexAppServerClient(input).pipe(
+          Effect.provideService(Path.Path, path),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(ProviderEventLoggers.ProviderEventLoggers, eventLoggers),
           Effect.provideService(AgentScope, agentScope),
