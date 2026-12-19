@@ -32,7 +32,7 @@ import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapt
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
   codexViewedIdlePolicy,
-  CodexProviderCapabilities,
+  codexCapabilitiesFor,
   enabledSkillNames,
   type CodexAdapterDriverEnv,
 } from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
@@ -305,7 +305,7 @@ export const CodexDriver: ProviderDriver<
       checksVersionAtHandshake: true,
       requiresInstallationWhileRunning: true,
       viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(login.changed)),
-      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+      getCapabilities: () => Effect.succeed(codexCapabilitiesFor(homeConfig.shareAppServer)),
       planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
       hasNeedsOwnTurn: true,
       loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),

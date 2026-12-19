@@ -29,6 +29,7 @@ import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRunt
 import * as OpenCode2Adapter from "@t3tools/provider-opencode/server/v2/adapter";
 import * as OpenCode2Client from "@t3tools/provider-opencode/server/v2/OpenCode2Client";
 import * as OpenCode2Server from "@t3tools/provider-opencode/server/v2/OpenCode2Server";
+import { OpenCode2SessionServers } from "@t3tools/provider-opencode/server/v2/OpenCode2SessionServers";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as DateTime from "effect/DateTime";
@@ -1619,7 +1620,7 @@ it.effect("forceStopThread ends the OpenCode server when no other thread is work
       ),
     );
     const adapter = yield* OpenCode2Adapter.make(instanceId).pipe(
-      Effect.provideService(OpenCode2Server.OpenCode2Server, server),
+      Effect.provideService(OpenCode2SessionServers, { get: () => Effect.succeed(server) }),
       Effect.provide(
         Layer.mergeAll(
           TestProviderHost.layer(),

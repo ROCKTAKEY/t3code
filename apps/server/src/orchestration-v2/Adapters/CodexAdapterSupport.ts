@@ -20,7 +20,7 @@ import type * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import type * as Path from "effect/Path";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as Scope from "effect/Scope";
 
@@ -133,6 +133,14 @@ export const CodexProviderCapabilities = {
   },
 } satisfies OrchestrationV2ProviderCapabilities;
 
+export const codexCapabilitiesFor = (shared: boolean) => ({
+  ...CodexProviderCapabilities,
+  sessions: {
+    ...CodexProviderCapabilities.sessions,
+    supportsMultipleProviderThreadsPerSession: shared,
+  },
+});
+
 export interface CodexAppServerClientOpenInput {
   readonly instanceId: ProviderInstanceId;
   readonly threadId: ThreadId;
@@ -175,11 +183,13 @@ export const layerAppServerClientFactory: Layer.Layer<
   never,
   | ChildProcessSpawner.ChildProcessSpawner
   | FileSystem.FileSystem
+  | Path.Path
   | PortScanner.PortDiscovery
   | ProviderEventLoggers.ProviderEventLoggers
 > = Layer.effect(
   CodexAppServerClientFactory,
   Effect.gen(function* () {
+    const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
     const eventLoggers = yield* ProviderEventLoggers.ProviderEventLoggers;
@@ -199,6 +209,7 @@ export const layerAppServerClientFactory: Layer.Layer<
             }),
         });
         return yield* openCodexAppServerClient(input).pipe(
+          Effect.provideService(Path.Path, path),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
           Effect.provideService(FileSystem.FileSystem, fileSystem),
           Effect.provideService(ProviderEventLoggers.ProviderEventLoggers, eventLoggers),

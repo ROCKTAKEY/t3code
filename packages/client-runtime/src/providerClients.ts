@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import { isProviderDriverKind, ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { AntigravitySettings, ClaudeSettings, CodexSettings } from "@t3tools/contracts/settings";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
@@ -88,3 +89,7 @@ export function resolveModelShortName(
   const families = driverKind ? providerClients.get(driverKind)?.modelFamilies : undefined;
   return modelShortName(model.name, families ?? []);
 }
+
+export const codexManagedRuntimeSettings = {
+  settingsSchema: Schema.Struct({ shareAppServer: CodexSettings.fields.shareAppServer }),
+};

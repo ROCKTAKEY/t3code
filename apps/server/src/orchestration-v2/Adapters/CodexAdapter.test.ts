@@ -698,6 +698,7 @@ const deriveCodexTurnId = (nativeTurnId: string) =>
 
 const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(function* (
   options: {
+    readonly shareAppServer?: boolean;
     readonly scenario?: string;
     readonly client?: FakeCodexClientOptions;
     readonly windowsShellThreads?: Effect.Effect<ReadonlyArray<string>>;
@@ -726,7 +727,7 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
     : baseServerConfig;
   const adapter = yield* CodexAdapter.makeCodexAdapter({
     instanceId: CODEX_DEFAULT_INSTANCE_ID,
-    settings: DEFAULT_CODEX_SETTINGS,
+    settings: { ...DEFAULT_CODEX_SETTINGS, shareAppServer: options.shareAppServer ?? true },
     environment: {},
     clientFactory: {
       open: () =>
@@ -794,6 +795,16 @@ const openCodexHarness = Effect.fn("CodexAdapter.test.openCodexHarness")(functio
 });
 
 describe("CodexAdapter session lifecycle & initialize", () => {
+  it.effect("advertises dedicated sessions when sharing is disabled", () =>
+    Effect.gen(function* () {
+      const { harness } = yield* openCodexHarness({ shareAppServer: false });
+      assert.isFalse(
+        harness.session.providerSession.capabilities.sessions
+          .supportsMultipleProviderThreadsPerSession,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("keeps the shared Windows job alive only while a thread's shell worker remains", () =>
     Effect.gen(function* () {
       const workers = yield* Ref.make<ReadonlyArray<string>>([]);

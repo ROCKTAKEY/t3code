@@ -235,7 +235,7 @@ import {
   CODEX_DRIVER_KIND,
   CodexAppServerClientFactory,
   codexViewedIdlePolicy,
-  CodexProviderCapabilities,
+  codexCapabilitiesFor as capabilitiesFor,
   type CodexAppServerClientFactoryShape,
   type CodexAppServerClientOpenInput,
   enabledSkillNames,
@@ -1109,6 +1109,7 @@ function providerSession(input: {
   readonly cwd: string | null;
   readonly model: string;
   readonly now: DateTime.Utc;
+  readonly capabilities: OrchestrationV2ProviderSession["capabilities"];
 }): OrchestrationV2ProviderSession {
   return {
     id: input.providerSessionId,
@@ -1117,7 +1118,7 @@ function providerSession(input: {
     status: "ready",
     cwd: input.cwd ?? process.cwd(),
     model: input.model,
-    capabilities: CodexProviderCapabilities,
+    capabilities: input.capabilities,
     createdAt: input.now,
     updatedAt: input.now,
     lastError: null,
@@ -2434,6 +2435,7 @@ export const openCodexAppServerClient: (
   | FileSystem.FileSystem
   | PortScanner.PortDiscovery
   | ProviderEventLoggers.ProviderEventLoggers
+  | Path.Path
 > = Effect.fn("CodexAdapter.open")(function* (input: CodexAppServerClientOpenInput) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fileSystem = yield* FileSystem.FileSystem;
@@ -2445,11 +2447,28 @@ export const openCodexAppServerClient: (
     ...codexAppServerEnvironment(input.environment),
     ...(input.settings.homePath ? { CODEX_HOME: input.settings.homePath } : {}),
   };
+  const path = yield* Path.Path;
+  const decodeCodexWorkspaceCwd = Schema.decodeUnknownEffect(
+    Schema.String.check(Schema.makeFilter(path.isAbsolute)).pipe(Schema.brand("CodexWorkspaceCwd")),
+  );
+
+  const cwd = input.settings.shareAppServer
+    ? undefined
+    : yield* decodeCodexWorkspaceCwd(input.runtimePolicy.cwd).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapter.ProviderAdapterOpenSessionError({
+              driver: CODEX_PROVIDER,
+              providerSessionId: input.providerSessionId,
+              cause,
+            }),
+        ),
+      );
   const binaryPath = input.settings.binaryPath || "codex";
   const args = yield* resolveCodexAppServerArgs({
     binaryPath,
     launchArgs: resolveCodexLaunchArgs(input.settings.launchArgs, input.environment),
-    cwd: yield* HostProcess.WorkingDirectory,
+    cwd: cwd ?? (yield* HostProcess.WorkingDirectory),
     environment,
   }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
   const { command, unit } = yield* makeCodexAppServerSpawnCommand({
@@ -2457,6 +2476,7 @@ export const openCodexAppServerClient: (
     args,
     env: environment,
     threadId: input.threadId,
+    cwd,
   }).pipe(Effect.provideService(AgentScope, agentScope));
   // Finalizers run in reverse order: reap detached work after terminating the app-server.
   if (unit !== undefined) yield* Scope.addFinalizer(scope, agentScope.stop(unit));
@@ -2647,7 +2667,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     requiresInstallationWhileRunning: true,
     viewedIdlePolicy: adapterOptions.viewedIdlePolicy ?? codexViewedIdlePolicy,
     getCapabilities: Effect.fn("CodexAdapter.getCapabilities")(function () {
-      return Effect.succeed(CodexProviderCapabilities);
+      return Effect.succeed(capabilitiesFor(adapterOptions.settings.shareAppServer));
     }),
     planSelectionTransition: Effect.fn("CodexAdapter.planSelectionTransition")(function () {
       return Effect.succeed(turnScopedSelectionTransition());
@@ -2688,12 +2708,20 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     }),
                 ),
               );
+        // Session bindings survive configuration changes. A shared ID can also
+        // survive a failed first open, before a session snapshot exists.
+        const shareAppServer =
+          input.resumeFromSession?.capabilities.sessions
+            .supportsMultipleProviderThreadsPerSession ??
+          (input.providerSessionId ===
+            idAllocator.derive.providerSession({ providerInstanceId: adapterOptions.instanceId }) ||
+            adapterOptions.settings.shareAppServer);
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
           runtimePolicy: input.runtimePolicy,
-          settings: resolvedRuntime?.config ?? adapterOptions.settings,
+          settings: { ...(resolvedRuntime?.config ?? adapterOptions.settings), shareAppServer },
           environment: resolvedRuntime?.environment ?? adapterOptions.environment,
         });
         const pluginSkillsReady = yield* makeCodexPluginSkillsReady(client);
@@ -2949,6 +2977,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         );
         const now = yield* DateTime.now;
         const session = providerSession({
+          capabilities: capabilitiesFor(shareAppServer),
           providerSessionId: input.providerSessionId,
           providerInstanceId: adapterOptions.instanceId,
           cwd: input.runtimePolicy.cwd,

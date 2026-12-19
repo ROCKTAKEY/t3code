@@ -12,6 +12,7 @@
     "./server/OpenCodeServerLedger": "./src/server/OpenCodeServerLedger.ts",
     "./server/v2/adapter": "./src/server/v2/adapter.ts",
     "./server/v2/OpenCode2Client": "./src/server/v2/OpenCode2Client.ts",
+    "./server/v2/OpenCode2SessionServers": "./src/server/v2/OpenCode2SessionServers.ts",
     "./server/v2/OpenCode2Server": "./src/server/v2/OpenCode2Server.ts",
     "./server/v2/textGeneration": "./src/server/v2/textGeneration.ts"
   },

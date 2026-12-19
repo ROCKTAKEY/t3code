@@ -1,3 +1,4 @@
+import { codexManagedRuntimeSettings } from "@t3tools/client-runtime/provider-clients";
 import { usageAccessReadsSentence } from "@t3tools/client-runtime/state/usage-access";
 import {
   readInstanceCustomModels,
@@ -659,6 +660,19 @@ export function ProviderInstanceDetail({
               }
             />
           ))}
+        {managedRuntime ? (
+          <ProviderSettingsForm
+            definition={codexManagedRuntimeSettings}
+            part="launch"
+            value={instance.config}
+            idPrefix={`provider-instance-${instanceId}-sharing`}
+            onChange={(config) => onUpdate(withProviderConfig(instance, config))}
+            managed={
+              instanceLocks && { keys: instanceLocks.configKeys, reason: instanceLocks.reason }
+            }
+            environmentId={environmentId}
+          />
+        ) : null}
         <div inert={instanceLocks?.wholeEnvironment}>
           {instanceLocks?.wholeEnvironment ? (
             <div className="px-3 pt-3 sm:px-4">
