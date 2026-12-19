@@ -1098,6 +1098,7 @@ const make = Effect.gen(function* () {
     /** Reuse the streamed index listing when submodule inspection follows. */
     gitlinks?: Gitlink[],
   ) {
+    if (rules.worktreeKeepWhen === "force") return null;
     const status = yield* git.execute({
       operation: "StorageCleanup.localChanges",
       cwd,
@@ -1577,7 +1578,7 @@ const make = Effect.gen(function* () {
         if (reason !== null) return { keep: reason, force: false, bytes: null };
         const { bytes, reason: measureReason } = yield* measureWorktreeBounded(
           checkoutPath,
-          true,
+          rules.worktreeKeepWhen !== "force",
           phase === "teardown" ? nestedCheckouts : undefined,
         );
         if (measureReason !== null) return { keep: measureReason, force: false, bytes };
@@ -1594,7 +1595,9 @@ const make = Effect.gen(function* () {
         if (submodules.reason !== null)
           return { keep: submodules.reason, force: submodules.force, bytes };
         const force =
-          submodules.force || (yield* nestedGitlinksOnly(checkoutPath, nestedCheckouts));
+          rules.worktreeKeepWhen === "force" ||
+          submodules.force ||
+          (yield* nestedGitlinksOnly(checkoutPath, nestedCheckouts));
         return {
           keep: force ? yield* localChangesReason(checkoutPath, rules, nestedCheckouts) : null,
           force,
@@ -2405,7 +2408,10 @@ const make = Effect.gen(function* () {
         const blocked = yield* blockedSinceCheck(false);
         if (blocked !== null) return keep(blocked);
         // Inspect before the lease; provider startup must not wait for directory traversal.
-        const inspection = yield* measureWorktree(worktreePath, true);
+        const inspection = yield* measureWorktree(
+          worktreePath,
+          settings.worktreeKeepWhen !== "force",
+        );
         if (inspection.reason !== null) return keep(inspection.reason);
         const bytes = inspection.bytes;
         yield* withWorkspaceLease(
@@ -2444,7 +2450,7 @@ const make = Effect.gen(function* () {
               cwd: repository,
               worktreePath,
               // Git requires force for submodules; recursive checks above cannot make removal atomic.
-              force: submodules.force,
+              force: settings.worktreeKeepWhen === "force" || submodules.force,
               allowUntracked: settings.worktreeKeepWhen === "tracked-changes",
               execute: git.execute,
               run: cleanupGit,
