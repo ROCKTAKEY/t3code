@@ -210,8 +210,8 @@ const readOllamaLimits = Effect.fn("OpenCode.readOllamaLimits")(function* (
   return makeUsageLimits({ checkedAt, windows });
 });
 
-const probe = (
-  read: Effect.Effect<ServerProviderUsageLimits, unknown, HttpClient.HttpClient | Digest.Digest>,
+const probe = <E, R>(
+  read: Effect.Effect<ServerProviderUsageLimits, E, R>,
   checkedAt: string,
   name: string,
 ) =>
@@ -267,7 +267,7 @@ export const readLocalUsageLimits = Effect.fn("readLocalUsageLimits")(function* 
     const databasePath = path.resolve(dataHome, "opencode", databaseFile);
     const storedKey = (id: "opencode" | "opencode-go" | "ollama-cloud") =>
       env.OPENCODE_AUTH_CONTENT || databaseFile === ":memory:"
-        ? Effect.succeed(undefined)
+        ? Effect.undefined
         : readStoredApiKey(databasePath, id);
     const ollamaAuth = decodeApiAuth(auth["ollama-cloud"]);
     const ollamaKey =
