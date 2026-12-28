@@ -1,6 +1,9 @@
 import * as NodeSqlite from "node:sqlite";
 
-import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import type {
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts/providerUsageLimits";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -91,7 +94,7 @@ const readStoredApiKey = (
       }
     },
     catch: (cause) => new OpenCodeCredentialReadError({ databasePath, cause }),
-  }).pipe(Effect.orElseSucceed(() => integrationId === "ollama-cloud" ? undefined : ""));
+  }).pipe(Effect.orElseSucceed(() => (integrationId === "ollama-cloud" ? undefined : "")));
 
 const LegacyLimit = Schema.Struct({
   remaining_percent: Schema.Finite,
@@ -286,14 +289,18 @@ export const readLocalUsageLimits = Effect.fn("readLocalUsageLimits")(function* 
       : Effect.gen(function* () {
           const consoleKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode") : "";
           // OpenCode 2 imports auth.json once, so a replaced Go key only exists here.
-          const storedGoKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode-go") : "";
+          const storedGoKey = readsDatabase
+            ? yield* readStoredApiKey(databasePath, "opencode-go")
+            : "";
           // OpenCode 2 connects Go through Console when the environment key has Go, which
           // puts that key ahead of a stored Go key. Any Console row, even an inactive or
           // rejected one, stops OpenCode from using the environment key there.
           const environmentKey =
             storedGoKey && consoleKey === undefined ? env.OPENCODE_API_KEY?.trim() : undefined;
           const storedKeys = [consoleKey, environmentKey, storedGoKey];
-          const keys = [...new Set([...storedKeys, goKey].filter((key): key is string => Boolean(key)))];
+          const keys = [
+            ...new Set([...storedKeys, goKey].filter((key): key is string => Boolean(key))),
+          ];
           return yield* readGoLimits(keys, checkedAt);
         });
     if (!ollamaKey) return yield* primary;
