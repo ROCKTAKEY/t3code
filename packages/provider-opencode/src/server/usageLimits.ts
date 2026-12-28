@@ -1,6 +1,7 @@
 import * as NodeSqlite from "node:sqlite";
 
-import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
+import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -55,6 +56,7 @@ class OpenCodeCredentialReadError extends Schema.TaggedError<OpenCodeCredentialR
   }
 }
 
+// Returns "" for a row without a usable key, so callers can tell it from no row.
 const readStoredApiKey = (
   databasePath: string,
   integrationId: "opencode" | "opencode-go" | "ollama-cloud",
@@ -66,91 +68,30 @@ const readStoredApiKey = (
         database.exec("PRAGMA busy_timeout = 100");
         const row = database
           .prepare(
-            `SELECT value FROM credential
-             WHERE integration_id = ? AND active IS NOT 0
-             ORDER BY active DESC, time_created DESC, id DESC LIMIT 1`,
+            `SELECT value, active FROM credential
+             WHERE integration_id = ?
+             ORDER BY active IS NOT 0 DESC, active DESC, time_created DESC, id DESC LIMIT 1`,
           )
           .get(integrationId);
+        if (!row) return undefined;
         const stored =
-          typeof row?.value === "string"
+          row.active !== 0 && typeof row.value === "string"
             ? Option.getOrUndefined(decodeStoredKey(row.value))
             : undefined;
         const server = stored?.metadata?.server;
         if (typeof server === "string") {
-          if (integrationId === "ollama-cloud") return undefined;
+          if (integrationId === "ollama-cloud") return "";
           const url = new URL(server);
           if (`${url.origin}${url.pathname.replace(/\/+$/, "")}` !== "https://opencode.ai/console")
-            return undefined;
+            return "";
         }
-        return stored?.key.trim();
+        return stored?.key.trim() ?? "";
       } finally {
         database.close();
       }
     },
     catch: (cause) => new OpenCodeCredentialReadError({ databasePath, cause }),
-  }).pipe(Effect.orElseSucceed(() => undefined));
-
-const readGoLimits = Effect.fn("OpenCode.readGoLimits")(function* (
-  keys: string[],
-  checkedAt: string,
-) {
-  const unsupported = makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
-  let apiKey = keys[0];
-  if (!apiKey) return unsupported;
-
-  const client = yield* HttpClient.HttpClient;
-  const readUsage = (key: string) =>
-    client.execute(
-      HttpClientRequest.get("https://opencode.ai/zen/go/v1/usage").pipe(
-        HttpClientRequest.bearerToken(key),
-      ),
-    );
-  let response = yield* readUsage(apiKey);
-  for (const key of keys.slice(1)) {
-    if (response.status !== 401 && response.status !== 403) break;
-    apiKey = key;
-    response = yield* readUsage(apiKey);
-  }
-  // A valid Zen key can exist without a Go subscription.
-  if (response.status === 403) return unsupported;
-  const body = yield* HttpClientResponse.filterStatusOk(response).pipe(
-    Effect.flatMap(HttpClientResponse.schemaBodyJson(UsageResponse)),
-  );
-  const windows: ServerProviderUsageWindow[] = [
-    {
-      id: "go_rolling",
-      kind: "session",
-      label: "Go · Session",
-      windowDurationMins: 5 * 60,
-      usedPercent: clampPercent(body.usage.rolling.percent),
-      resetsAt: DateTime.formatIso(body.usage.rolling.resetsAt),
-    },
-    {
-      id: "go_weekly",
-      kind: "weekly",
-      label: "Go · Weekly",
-      windowDurationMins: 7 * 24 * 60,
-      usedPercent: clampPercent(body.usage.weekly.percent),
-      resetsAt: DateTime.formatIso(body.usage.weekly.resetsAt),
-    },
-    {
-      id: "go_monthly",
-      kind: "monthly",
-      label: "Go · Monthly",
-      usedPercent: clampPercent(body.usage.monthly.percent),
-      resetsAt: DateTime.formatIso(body.usage.monthly.resetsAt),
-    },
-  ];
-  const digest = yield* Digest.Digest;
-  // Unkeyed hashes match across environments; random Go keys resist offline guessing.
-  const credentialFingerprint = yield* digest
-    .digest(Digest.sha256, new TextEncoder().encode(`opencode-go\0${apiKey}`))
-    .pipe(Effect.map(Hex.encode), Effect.orDie);
-  return {
-    ...makeUsageLimits({ checkedAt, windows }),
-    credentialFingerprint,
-  };
-});
+  }).pipe(Effect.orElseSucceed(() => integrationId === "ollama-cloud" ? undefined : ""));
 
 const LegacyLimit = Schema.Struct({
   remaining_percent: Schema.Finite,
@@ -210,21 +151,91 @@ const readOllamaLimits = Effect.fn("OpenCode.readOllamaLimits")(function* (
   return makeUsageLimits({ checkedAt, windows });
 });
 
-const probe = <E, R>(
-  read: Effect.Effect<ServerProviderUsageLimits, E, R>,
+const readGoLimits = Effect.fn("OpenCode.readGoLimits")(function* (
+  keys: string[],
   checkedAt: string,
-  name: string,
-) =>
-  read.pipe(
+) {
+  const unsupported = makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+  const failed = (message: string) =>
+    makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message });
+  return yield* Effect.gen(function* () {
+    let apiKey = keys[0];
+    if (!apiKey) return unsupported;
+
+    const client = yield* HttpClient.HttpClient;
+    const readUsage = (key: string) =>
+      client.execute(
+        HttpClientRequest.get("https://opencode.ai/zen/go/v1/usage").pipe(
+          HttpClientRequest.bearerToken(key),
+        ),
+      );
+    let response = yield* readUsage(apiKey);
+    for (const key of keys.slice(1)) {
+      if (response.status !== 401 && response.status !== 403) break;
+      apiKey = key;
+      response = yield* readUsage(apiKey);
+    }
+    // A valid Zen key can exist without a Go subscription.
+    if (response.status === 403) return unsupported;
+    if (response.status < 200 || response.status >= 300)
+      return failed(
+        `OpenCode Go usage request failed (HTTP ${response.status}).${
+          response.status === 401 ? " Check the OpenCode Go API key." : ""
+        }`,
+      );
+    const decoded = yield* HttpClientResponse.schemaBodyJson(UsageResponse)(response).pipe(
+      Effect.option,
+    );
+    if (Option.isNone(decoded))
+      return failed("T3 Code could not read the OpenCode Go usage response.");
+    const body = decoded.value;
+    const windows: ServerProviderUsageWindow[] = [
+      {
+        id: "go_rolling",
+        kind: "session",
+        label: "Go session",
+        windowDurationMins: 5 * 60,
+        usedPercent: clampPercent(body.usage.rolling.percent),
+        resetsAt: DateTime.formatIso(body.usage.rolling.resetsAt),
+      },
+      {
+        id: "go_weekly",
+        kind: "weekly",
+        label: "Go weekly",
+        windowDurationMins: 7 * 24 * 60,
+        usedPercent: clampPercent(body.usage.weekly.percent),
+        resetsAt: DateTime.formatIso(body.usage.weekly.resetsAt),
+      },
+      {
+        id: "go_monthly",
+        kind: "monthly",
+        label: "Go monthly",
+        usedPercent: clampPercent(body.usage.monthly.percent),
+        resetsAt: DateTime.formatIso(body.usage.monthly.resetsAt),
+      },
+    ];
+    const digest = yield* Digest.Digest;
+    // Unkeyed hashes match across environments; random Go keys resist offline guessing.
+    const credentialFingerprint = yield* digest
+      .digest(Digest.sha256, new TextEncoder().encode(`opencode-go\0${apiKey}`))
+      .pipe(Effect.map(Hex.encode), Effect.orDie);
+    return {
+      ...makeUsageLimits({ checkedAt, windows }),
+      credentialFingerprint,
+    };
+  }).pipe(
     Effect.timeout("5 seconds"),
-    Effect.orElseSucceed(() =>
-      makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "probeFailed",
-        message: `${name} could not read usage.`,
-      }),
+    Effect.catch((error) =>
+      Effect.succeed(
+        failed(
+          Cause.isTimeoutError(error)
+            ? "The OpenCode Go usage check timed out after 5 seconds."
+            : "Could not reach OpenCode Go to read usage.",
+        ),
+      ),
     ),
   );
+});
 
 /** External OpenCode servers own their credentials; never read the host's account for them. */
 export const readLocalUsageLimits = Effect.fn("readLocalUsageLimits")(function* (input: {
@@ -265,29 +276,41 @@ export const readLocalUsageLimits = Effect.fn("readLocalUsageLimits")(function* 
     // overrides local credentials, including the Console connection.
     const databaseFile = env.OPENCODE_DB ?? "opencode.db";
     const databasePath = path.resolve(dataHome, "opencode", databaseFile);
-    const storedKey = (id: "opencode" | "opencode-go" | "ollama-cloud") =>
-      env.OPENCODE_AUTH_CONTENT || databaseFile === ":memory:"
-        ? Effect.undefined
-        : readStoredApiKey(databasePath, id);
+    const readsDatabase = !env.OPENCODE_AUTH_CONTENT && databaseFile !== ":memory:";
     const ollamaAuth = decodeApiAuth(auth["ollama-cloud"]);
     const ollamaKey =
-      (yield* storedKey("ollama-cloud")) ??
+      (readsDatabase ? yield* readStoredApiKey(databasePath, "ollama-cloud") : undefined) ??
       (Option.isSome(ollamaAuth) ? ollamaAuth.value.key : env.OLLAMA_API_KEY)?.trim();
-    const keys = input.workspace
-      ? []
-      : [
-          ...new Set(
-            [yield* storedKey("opencode"), yield* storedKey("opencode-go"), goKey].filter(
-              (key): key is string => Boolean(key),
-            ),
-          ),
-        ];
     const primary = input.workspace
       ? Effect.succeed(input.workspace)
-      : probe(readGoLimits(keys, checkedAt), checkedAt, "OpenCode Go");
+      : Effect.gen(function* () {
+          const consoleKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode") : "";
+          // OpenCode 2 imports auth.json once, so a replaced Go key only exists here.
+          const storedGoKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode-go") : "";
+          // OpenCode 2 connects Go through Console when the environment key has Go, which
+          // puts that key ahead of a stored Go key. Any Console row, even an inactive or
+          // rejected one, stops OpenCode from using the environment key there.
+          const environmentKey =
+            storedGoKey && consoleKey === undefined ? env.OPENCODE_API_KEY?.trim() : undefined;
+          const storedKeys = [consoleKey, environmentKey, storedGoKey];
+          const keys = [...new Set([...storedKeys, goKey].filter((key): key is string => Boolean(key)))];
+          return yield* readGoLimits(keys, checkedAt);
+        });
     if (!ollamaKey) return yield* primary;
     const [base, ollama] = yield* Effect.all(
-      [primary, probe(readOllamaLimits(ollamaKey, checkedAt), checkedAt, "Ollama Cloud")],
+      [
+        primary,
+        readOllamaLimits(ollamaKey, checkedAt).pipe(
+          Effect.timeout("5 seconds"),
+          Effect.orElseSucceed(() =>
+            makeUnavailableUsageLimits({
+              checkedAt,
+              reason: "probeFailed",
+              message: "Ollama Cloud could not read usage.",
+            }),
+          ),
+        ),
+      ],
       { concurrency: 2 },
     );
     if (ollama.windows.length === 0)
@@ -303,6 +326,7 @@ export const readLocalUsageLimits = Effect.fn("readLocalUsageLimits")(function* 
       ...(base.externalUsage ? { externalUsage: base.externalUsage } : {}),
     };
   }).pipe(
+    Effect.timeout("6 seconds"),
     Effect.orElseSucceed(
       () =>
         input.workspace ??
