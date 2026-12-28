@@ -1,6 +1,9 @@
 import * as NodeSqlite from "node:sqlite";
 
-import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
+import type {
+  ServerProviderUsageLimits,
+  ServerProviderUsageWindow,
+} from "@t3tools/contracts/providerUsageLimits";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -21,7 +24,10 @@ import {
 } from "@t3tools/provider-core/server/usageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-const AuthFile = Schema.Struct({ "opencode-go": Schema.optionalKey(Schema.Unknown) });
+const AuthFile = Schema.Struct({
+  "ollama-cloud": Schema.optionalKey(Schema.Unknown),
+  "opencode-go": Schema.optionalKey(Schema.Unknown),
+});
 const ApiAuth = Schema.Struct({ type: Schema.Literal("api"), key: Schema.String });
 const decodeAuthFile = Schema.decodeEffect(Schema.fromJsonString(AuthFile));
 const decodeApiAuth = Schema.decodeUnknownOption(ApiAuth);
@@ -54,7 +60,10 @@ class OpenCodeCredentialReadError extends Schema.TaggedError<OpenCodeCredentialR
 }
 
 // Returns "" for a row without a usable key, so callers can tell it from no row.
-const readStoredApiKey = (databasePath: string, integrationId: "opencode" | "opencode-go") =>
+const readStoredApiKey = (
+  databasePath: string,
+  integrationId: "opencode" | "opencode-go" | "ollama-cloud",
+) =>
   Effect.try({
     try: () => {
       const database = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
@@ -74,6 +83,7 @@ const readStoredApiKey = (databasePath: string, integrationId: "opencode" | "ope
             : undefined;
         const server = stored?.metadata?.server;
         if (typeof server === "string") {
+          if (integrationId === "ollama-cloud") return "";
           const url = new URL(server);
           if (`${url.origin}${url.pathname.replace(/\/+$/, "")}` !== "https://opencode.ai/console")
             return "";
@@ -84,59 +94,74 @@ const readStoredApiKey = (databasePath: string, integrationId: "opencode" | "ope
       }
     },
     catch: (cause) => new OpenCodeCredentialReadError({ databasePath, cause }),
-  }).pipe(Effect.orElseSucceed(() => ""));
+  }).pipe(Effect.orElseSucceed(() => (integrationId === "ollama-cloud" ? undefined : "")));
 
-/** External OpenCode servers own their credentials; never read the host's account for them. */
-export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(function* (input: {
-  readonly enabled: boolean;
-  readonly serverUrl: string;
-  readonly environment: NodeJS.ProcessEnv;
-}) {
-  const checkedAt = DateTime.formatIso(yield* DateTime.now);
+const LegacyLimit = Schema.Struct({
+  remaining_percent: Schema.Finite,
+  resets_at: Schema.DateTimeUtcFromString,
+});
+const Balance = Schema.Struct({
+  included: Schema.Union([
+    Schema.Struct({ session: LegacyLimit, weekly: LegacyLimit }),
+    Schema.Struct({
+      allowance_usd: Schema.Finite,
+      balance_usd: Schema.Finite,
+      period: Schema.Struct({ until: Schema.DateTimeUtcFromString }),
+    }),
+  ]),
+  purchased: Schema.Struct({ balance_usd: Schema.Finite }),
+});
+
+const readOllamaLimits = Effect.fn("OpenCode.readOllamaLimits")(function* (
+  key: string,
+  checkedAt: string,
+) {
+  const client = yield* HttpClient.HttpClient;
+  const { included, purchased } = yield* client
+    .execute(
+      HttpClientRequest.get("https://ollama.com/api/balance").pipe(
+        HttpClientRequest.bearerToken(key),
+      ),
+    )
+    .pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(Balance)),
+    );
+  // Purchased credits can keep requests working after the included allowance runs out.
+  const providerIds = purchased.balance_usd > 0 ? [] : ["ollama-cloud"];
+  const windows: ServerProviderUsageWindow[] = [];
+  if ("session" in included) {
+    for (const kind of ["session", "weekly"] as const) {
+      windows.push({
+        id: `ollama_cloud_${kind}`,
+        kind,
+        label: kind === "session" ? "Ollama Cloud · Session" : "Ollama Cloud · Weekly",
+        providerIds,
+        usedPercent: clampPercent(100 - included[kind].remaining_percent),
+        resetsAt: DateTime.formatIso(included[kind].resets_at),
+      });
+    }
+  } else if (included.allowance_usd > 0) {
+    windows.push({
+      id: "ollama_cloud_included",
+      kind: "other",
+      label: "Ollama Cloud · Included credits",
+      providerIds,
+      usedPercent: clampPercent(100 * (1 - included.balance_usd / included.allowance_usd)),
+      resetsAt: DateTime.formatIso(included.period.until),
+    });
+  } else return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+  return makeUsageLimits({ checkedAt, windows });
+});
+
+const readGoLimits = Effect.fn("OpenCode.readGoLimits")(function* (
+  keys: string[],
+  checkedAt: string,
+) {
   const unsupported = makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
   const failed = (message: string) =>
     makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed", message });
-  if (!input.enabled || input.serverUrl.trim()) return unsupported;
-
   return yield* Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const env = input.environment;
-    const dataHome =
-      env.XDG_DATA_HOME ||
-      path.join(
-        env.HOME || env.USERPROFILE || (yield* HostProcess.HomeDirectory),
-        ".local",
-        "share",
-      );
-    const authPath = path.join(dataHome, "opencode", "auth.json");
-    const contents =
-      env.OPENCODE_AUTH_CONTENT ||
-      (yield* fs.readFileString(authPath).pipe(
-        Effect.catchTags({
-          PlatformError: (error) =>
-            error.reason._tag === "NotFound" ? Effect.succeed("{}") : Effect.fail(error),
-        }),
-      ));
-    const auth = yield* decodeAuthFile(contents);
-    const apiAuth = decodeApiAuth(auth["opencode-go"]);
-    // OpenCode overlays stored API credentials after environment credentials.
-    const goKey = (Option.isSome(apiAuth) ? apiAuth.value.key : env.OPENCODE_API_KEY)?.trim();
-    // Console supplies Go credentials in OpenCode 2. Inline auth explicitly
-    // overrides local credentials, including the Console connection.
-    const databaseFile = env.OPENCODE_DB ?? "opencode.db";
-    const databasePath = path.resolve(dataHome, "opencode", databaseFile);
-    const readsDatabase = !env.OPENCODE_AUTH_CONTENT && databaseFile !== ":memory:";
-    const consoleKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode") : "";
-    // OpenCode 2 imports auth.json once, so a replaced Go key only exists here.
-    const storedGoKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode-go") : "";
-    // OpenCode 2 connects Go through Console when the environment key has Go, which
-    // puts that key ahead of a stored Go key. Any Console row, even an inactive or
-    // rejected one, stops OpenCode from using the environment key there.
-    const environmentKey =
-      storedGoKey && consoleKey === undefined ? env.OPENCODE_API_KEY?.trim() : undefined;
-    const storedKeys = [consoleKey, environmentKey, storedGoKey];
-    const keys = [...new Set([...storedKeys, goKey].filter((key): key is string => Boolean(key)))];
     let apiKey = keys[0];
     if (!apiKey) return unsupported;
 
@@ -208,13 +233,115 @@ export const readOpenCodeGoUsageLimits = Effect.fn("readOpenCodeGoUsageLimits")(
         failed(
           Cause.isTimeoutError(error)
             ? "The OpenCode Go usage check timed out after 5 seconds."
-            : error._tag === "HttpClientError"
-              ? "Could not reach OpenCode Go to read usage."
-              : `Could not read OpenCode credentials (${
-                  input.environment.OPENCODE_AUTH_CONTENT ? "OPENCODE_AUTH_CONTENT" : "auth.json"
-                }).`,
+            : "Could not reach OpenCode Go to read usage.",
         ),
       ),
+    ),
+  );
+});
+
+/** External OpenCode servers own their credentials; never read the host's account for them. */
+export const readLocalUsageLimits = Effect.fn("readLocalUsageLimits")(function* (input: {
+  readonly workspace?: ServerProviderUsageLimits;
+  readonly enabled: boolean;
+  readonly serverUrl: string;
+  readonly environment: NodeJS.ProcessEnv;
+}) {
+  const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  const unsupported = makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+  if (!input.enabled || input.serverUrl.trim()) return input.workspace ?? unsupported;
+
+  return yield* Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const env = input.environment;
+    const dataHome =
+      env.XDG_DATA_HOME ||
+      path.join(
+        env.HOME || env.USERPROFILE || (yield* HostProcess.HomeDirectory),
+        ".local",
+        "share",
+      );
+    const authPath = path.join(dataHome, "opencode", "auth.json");
+    const contents =
+      env.OPENCODE_AUTH_CONTENT ||
+      (yield* fs.readFileString(authPath).pipe(
+        Effect.catchTags({
+          PlatformError: (error) =>
+            error.reason._tag === "NotFound" ? Effect.succeed("{}") : Effect.fail(error),
+        }),
+      ));
+    const auth = yield* decodeAuthFile(contents);
+    const apiAuth = decodeApiAuth(auth["opencode-go"]);
+    // OpenCode overlays stored API credentials after environment credentials.
+    const goKey = (Option.isSome(apiAuth) ? apiAuth.value.key : env.OPENCODE_API_KEY)?.trim();
+    // Console supplies Go credentials in OpenCode 2. Inline auth explicitly
+    // overrides local credentials, including the Console connection.
+    const databaseFile = env.OPENCODE_DB ?? "opencode.db";
+    const databasePath = path.resolve(dataHome, "opencode", databaseFile);
+    const readsDatabase = !env.OPENCODE_AUTH_CONTENT && databaseFile !== ":memory:";
+    const ollamaAuth = decodeApiAuth(auth["ollama-cloud"]);
+    const ollamaKey =
+      (readsDatabase ? yield* readStoredApiKey(databasePath, "ollama-cloud") : undefined) ??
+      (Option.isSome(ollamaAuth) ? ollamaAuth.value.key : env.OLLAMA_API_KEY)?.trim();
+    const primary = input.workspace
+      ? Effect.succeed(input.workspace)
+      : Effect.gen(function* () {
+          const consoleKey = readsDatabase ? yield* readStoredApiKey(databasePath, "opencode") : "";
+          // OpenCode 2 imports auth.json once, so a replaced Go key only exists here.
+          const storedGoKey = readsDatabase
+            ? yield* readStoredApiKey(databasePath, "opencode-go")
+            : "";
+          // OpenCode 2 connects Go through Console when the environment key has Go, which
+          // puts that key ahead of a stored Go key. Any Console row, even an inactive or
+          // rejected one, stops OpenCode from using the environment key there.
+          const environmentKey =
+            storedGoKey && consoleKey === undefined ? env.OPENCODE_API_KEY?.trim() : undefined;
+          const storedKeys = [consoleKey, environmentKey, storedGoKey];
+          const keys = [
+            ...new Set([...storedKeys, goKey].filter((key): key is string => Boolean(key))),
+          ];
+          return yield* readGoLimits(keys, checkedAt);
+        });
+    if (!ollamaKey) return yield* primary;
+    const [base, ollama] = yield* Effect.all(
+      [
+        primary,
+        readOllamaLimits(ollamaKey, checkedAt).pipe(
+          Effect.timeout("5 seconds"),
+          Effect.orElseSucceed(() =>
+            makeUnavailableUsageLimits({
+              checkedAt,
+              reason: "probeFailed",
+              message: "Ollama Cloud could not read usage.",
+            }),
+          ),
+        ),
+      ],
+      { concurrency: 2 },
+    );
+    if (ollama.windows.length === 0)
+      return base.unavailable?.reason === "unsupported" ? ollama : base;
+    const digest = yield* Digest.Digest;
+    const identity = `ollama-cloud\0${ollamaKey}\0${base.credentialFingerprint ?? ""}`;
+    const credentialFingerprint = yield* digest
+      .digest(Digest.sha256, new TextEncoder().encode(identity))
+      .pipe(Effect.map(Hex.encode), Effect.orDie);
+    return {
+      ...makeUsageLimits({ checkedAt, windows: [...base.windows, ...ollama.windows] }),
+      credentialFingerprint,
+      ...(base.externalUsage ? { externalUsage: base.externalUsage } : {}),
+    };
+  }).pipe(
+    Effect.timeout("6 seconds"),
+    Effect.orElseSucceed(
+      () =>
+        input.workspace ??
+        makeUnavailableUsageLimits({
+          checkedAt,
+          reason: "probeFailed",
+          message: "OpenCode could not read usage.",
+        }),
     ),
   );
 });

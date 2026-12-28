@@ -28,7 +28,7 @@ import {
   openCode2ProviderModels,
   type OpenCode2Model,
 } from "./status.ts";
-import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
+import { readLocalUsageLimits } from "./usageLimits.ts";
 import { probeOpenCodeRuntime } from "./versionProbe.ts";
 import {
   OPENCODE_1_RESPONSES,
@@ -40,10 +40,68 @@ const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
 
 const DEFAULT_VERSION_STDOUT = "opencode 1.14.19\n";
 
+it.effect("scopes Ollama Cloud balances to its models alongside OpenCode workspace limits", () =>
+  Effect.gen(function* () {
+    const reset = "2027-01-01T00:00:00.000Z";
+    const workspace = {
+      checkedAt: reset,
+      windows: [{ id: "go_weekly", label: "Go", kind: "weekly", usedPercent: 10 }],
+      externalUsage: { label: "Console", url: "https://opencode.ai/console" },
+    } as const;
+    const read = (response: Response) =>
+      readLocalUsageLimits({
+        enabled: true,
+        serverUrl: "",
+        workspace,
+        environment: {
+          OPENCODE_AUTH_CONTENT: '{"ollama-cloud":{"type":"api","key":"cloud-key"}}',
+          OLLAMA_API_KEY: "ignored",
+        },
+      }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            NodeAssert.equal(request.url, "https://ollama.com/api/balance");
+            NodeAssert.equal(request.headers.authorization, "Bearer cloud-key");
+            return Effect.succeed(HttpClientResponse.fromWeb(request, response));
+          }),
+        ),
+        Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+    const legacy = yield* read(
+      Response.json({
+        included: {
+          session: { remaining_percent: 0, resets_at: reset },
+          weekly: { remaining_percent: 75, resets_at: reset },
+        },
+        purchased: { balance_usd: 0 },
+      }),
+    );
+    NodeAssert.deepEqual(legacy.externalUsage, workspace.externalUsage);
+    NodeAssert.deepEqual(
+      legacy.windows.map((w) => [w.id, w.usedPercent, w.providerIds, w.resetsAt]),
+      [
+        ["ollama_cloud_session", 100, ["ollama-cloud"], reset],
+        ["go_weekly", 10, undefined, undefined],
+        ["ollama_cloud_weekly", 25, ["ollama-cloud"], reset],
+      ],
+    );
+    const credit = yield* read(
+      Response.json({
+        included: { allowance_usd: 20, balance_usd: 5, period: { until: reset } },
+        purchased: { balance_usd: 1 },
+      }),
+    );
+    NodeAssert.equal(credit.windows[1]?.usedPercent, 75);
+    NodeAssert.deepEqual(credit.windows[1]?.providerIds, []);
+    NodeAssert.deepEqual(yield* read(new Response(null, { status: 401 })), workspace);
+  }),
+);
+
 it.effect("reads Go limits with the instance's XDG credentials and preserves reset times", () =>
   Effect.gen(function* () {
     const resetsAt = "2026-09-17T12:00:00.000Z";
-    const limits = yield* readOpenCodeGoUsageLimits({
+    const limits = yield* readLocalUsageLimits({
       enabled: true,
       serverUrl: "",
       environment: { XDG_DATA_HOME: "/instance/data", OPENCODE_API_KEY: "env-key" },
@@ -194,7 +252,7 @@ it.effect(
         }
         const before = yield* fs.readFile(`${dataHome}/opencode/opencode.db`);
         const authorizations: string[] = [];
-        const limits = yield* readOpenCodeGoUsageLimits({
+        const limits = yield* readLocalUsageLimits({
           enabled: true,
           serverUrl: "",
           environment: {
